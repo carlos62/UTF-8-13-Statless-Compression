@@ -1,0 +1,6 @@
+#!/usr/bin/bash
+
+interface=$1
+bufferlength="${2:-1500}"
+
+sudo tshark -i $interface -f "outbound" -s $bufferlength -x -l 2>/dev/null | awk ' /^[0-9a-f]{4}  / { s=substr($0,7,48); gsub(/ /,"",s); printf "%s", s }  /^$/ { print ""; fflush() }' | tr -d ' ' | ./Test_hex_dump 

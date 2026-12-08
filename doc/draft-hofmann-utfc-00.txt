@@ -1,0 +1,340 @@
+Network Working Group                                        H. C. Hofmann
+Request for Comments: XXXX                                         hchs.de
+Category: Informational                                      December 2026
+
+
+           UTFC: Stateful 7-Bit Paged Unicode Transformation
+                   and Binary Stream Framing Format
+
+Status of This Memo
+
+   This memo provides information for the Internet community.  It does
+   not specify an Internet standard of any kind.  Distribution of this
+   memo is unlimited.
+
+Copyright Notice
+
+   Copyright (C) 2026 Hans Carlos Hofmann.  This specification describes
+   the wire format implemented by the utfc library (GPLv2+).
+
+Abstract
+
+   This document specifies UTFC (UTF Compression), a stateful, byte-
+   oriented binary representation for Unicode scalar values (U+0000 to
+   U+10FFFF).  Unlike stateless variable-length encodings such as UTF-8,
+   UTFC partitions the Unicode codespace into 128-character pages and
+   maintains a decoder state register.  Characters residing within the
+   active primary page, as well as common whitespace characters, are
+   encoded as single octets, achieving substantial size reductions for
+   natural language text streams while preserving framing metadata for
+   round-trip transcoding.
+
+Table of Contents
+
+   1.  Introduction . . . . . . . . . . . . . . . . . . . . . . . . .  2
+   2.  Conventions and Terminology  . . . . . . . . . . . . . . . . .  2
+   3.  Stream Framing and Header Format . . . . . . . . . . . . . . .  3
+       3.1.  Mode Octet Layout  . . . . . . . . . . . . . . . . . . .  3
+       3.2.  Uncompressed Fallback Mode . . . . . . . . . . . . . . .  4
+       3.3.  Compressed Stream Mode . . . . . . . . . . . . . . . . .  4
+   4.  Codepoint Bit Partitioning and Encoding  . . . . . . . . . . .  5
+       4.1.  Octet Types  . . . . . . . . . . . . . . . . . . . . . .  5
+       4.2.  Multi-Octet Sequences  . . . . . . . . . . . . . . . . .  5
+   5.  Decoder State Machine and Page Persistence . . . . . . . . . .  6
+       5.1.  Initial State  . . . . . . . . . . . . . . . . . . . . .  6
+       5.2.  Whitespace Exceptions  . . . . . . . . . . . . . . . . .  6
+       5.3.  Low-Bit Collision Avoidance  . . . . . . . . . . . . . .  7
+       5.4.  Primary vs. Non-Primary Pages  . . . . . . . . . . . . .  7
+   6.  Formal Syntax (ABNF) . . . . . . . . . . . . . . . . . . . . .  8
+   7.  Security Considerations  . . . . . . . . . . . . . . . . . . .  9
+   8.  References . . . . . . . . . . . . . . . . . . . . . . . . . .  9
+
+1.  Introduction
+
+   Standard Unicode encodings represent codepoints using fixed-width
+   units (UTF-32), 16-bit code units with surrogate pairs (UTF-16), or
+   stateless self-synchronizing octet sequences (UTF-8).  In UTF-8,
+   characters outside the Basic Latin block (U+0000..U+007F) require
+   two to four octets per scalar value.
+
+   UTFC exploits the spatial locality of natural languages within the
+   Unicode Standard [UNICODE].  Because alphabetic and syllabic scripts
+   are clustered in contiguous blocks, consecutive characters in a text
+   stream frequently share the upper 14 bits of their 21-bit Unicode
+   scalar value.  UTFC encodes these upper 14 bits implicitly via a
+   synchronized 21-bit state register (Zustand) and transmits only the
+   lower 7 bits as a single octet whenever the page context remains
+   unchanged.
+
+2.  Conventions and Terminology
+
+   The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT",
+   "SHOULD", "SHOULD NOT", "RECOMMENDED", "MAY", and "OPTIONAL" in this
+   document are to be interpreted as described in RFC 2119 [RFC2119].
+
+   Codepoint / Scalar Value:
+      An integer in the range 0x000000 to 0x10FFFF, excluding the UTF-16
+      surrogate range 0x00D800 to 0x00DFFF.
+
+   Page:
+      A contiguous block of 128 Unicode codepoints aligned on a 7-bit
+      boundary, defined as Page = Codepoint >> 7 (range 0..16383).
+
+   State Register (Zustand):
+      A 21-bit integer maintained by both encoder and decoder whose
+      lower 7 bits are always zero (Zustand & 0x00007F == 0).
+
+3.  Stream Framing and Header Format
+
+   A UTFC stream begins with a 1-octet Mode Header, optionally followed
+   by an extended prefix length octet, raw prefix octets, the UTFC-
+   encoded payload, and raw suffix octets.
+
+3.1.  Mode Octet Layout
+
+    0   1   2   3   4   5   6   7
+   +---+---+---+---+---+---+---+---+
+   | R |         MODE_VAL          |
+   +---+---+---+---+---+---+---+---+
+
+   R (Bit 7, MSB, mask 0x80):
+      Reserved for downstream secondary compression wrappers.  Decoders
+      MUST mask out this bit (mode = octet & 0x7F) prior to evaluation.
+
+   MODE_VAL (Bits 0..6, mask 0x7F):
+      An integer in the range 0..126.  The value 127 (0x7F) is reserved
+      for downstream compression signaling and MUST NOT be emitted by a
+      UTFC encoder.
+
+3.2.  Uncompressed Fallback Mode
+
+   If MODE_VAL == 0, the stream carries unencoded raw octets:
+
+   +---------------+-------------------------------+
+   | Mode (0x00)   | Raw Payload (N - 1 octets)    |
+   +---------------+-------------------------------+
+
+   Decoders MUST copy the remaining octets directly to the output buffer
+   without state transformation.
+
+3.3.  Compressed Stream Mode
+
+   If 1 <= MODE_VAL <= 126, let M = MODE_VAL - 1 (0 <= M <= 125).  The
+   framing parameters are derived as follows:
+
+      TYP  = M mod 3          (Target external encoding)
+      PRE  = (M / 3) mod 10   (Prefix byte count, 0..9)
+      POST = M / 30           (Suffix byte count, 0..3)
+
+   Target Encoding (TYP):
+      0 = UTF-8
+      1 = UTF-16 Big Endian (UTF-16BE)
+      2 = UTF-16 Little Endian (UTF-16LE)
+
+   Extended Prefix Length:
+      If PRE == 9, the immediately following octet in the stream is read
+      as an unsigned 8-bit integer EXT_PRE (0..255), and the total
+      prefix length becomes:
+
+         TOTAL_PRE = 9 + EXT_PRE   (range 9..264)
+
+      Otherwise (PRE < 9), TOTAL_PRE = PRE.
+
+   Stream Layout for Compressed Mode:
+
+   +------+-----------+--------------+-------------------+-------------+
+   | Mode | [EXT_PRE] | Prefix Bytes | UTFC Payload      | Suffix Bytes|
+   | 1 B  | 0 or 1 B  | TOTAL_PRE B  | Variable Length   | POST B      |
+   +------+-----------+--------------+-------------------+-------------+
+
+   Prefix Bytes and Suffix Bytes allow arbitrary non-UTF framing headers
+   or incomplete trailing multi-byte sequences (up to 3 octets) to pass
+   through the stream unaltered.
+
+4.  Codepoint Bit Partitioning and Encoding
+
+   A 21-bit Unicode scalar value U (bits b20..b0) is partitioned into
+   three 7-bit groups:
+
+      HIGH (bits b20..b14):  (U >> 14) & 0x7F
+      MID  (bits b13..b7) :  (U >>  7) & 0x7F
+      LOW  (bits b6..b0)  :   U        & 0x7F
+
+4.1.  Octet Types
+
+   UTFC distinguishes two octet classes within the compressed payload:
+
+   1. State-Update Octet (MSB = 1, range 0x80..0xFF):
+       0   1   2   3   4   5   6   7
+      +---+---+---+---+---+---+---+---+
+      | 1 |       7-bit Payload       |
+      +---+---+---+---+---+---+---+---+
+      Shifts 7 bits of page address into the decoder's State Register.
+
+   2. Character-Emit Octet (MSB = 0, range 0x00..0x7F):
+       0   1   2   3   4   5   6   7
+      +---+---+---+---+---+---+---+---+
+      | 0 |     LOW (bits b6..b0)     |
+      +---+---+---+---+---+---+---+---+
+      Terminates the codepoint sequence and emits the decoded scalar
+      value.
+
+4.2.  Multi-Octet Sequences
+
+   Depending on the delta between the target codepoint U and the current
+   State Register S, a codepoint is encoded as 1, 2, or 3 octets:
+
+   1-Octet Form (Same Page or Whitespace Exception):
+      +---------------+
+      | 0 |   LOW     |
+      +---------------+
+
+   2-Octet Form (MID bits differ, or Low-Bit Collision):
+      +---------------+---------------+
+      | 1 |   MID     | 0 |   LOW     |
+      +---------------+---------------+
+
+   3-Octet Form (HIGH bits differ):
+      +---------------+---------------+---------------+
+      | 1 |   HIGH    | 1 |   MID     | 0 |   LOW     |
+      +---------------+---------------+---------------+
+
+   Note: Whenever HIGH bits differ ((U & 0x1FC000) != (S & 0x1FC000)),
+   the encoder MUST emit both the HIGH State-Update octet and the MID
+   State-Update octet, even if the MID bits happen to match S.
+
+5.  Decoder State Machine and Page Persistence
+
+5.1.  Initial State
+
+   At the start of the UTFC Payload section, the State Register S MUST
+   be initialized to 0x000000 (Page 0, Basic Latin).
+
+5.2.  Whitespace Exceptions
+
+   The following three ASCII whitespace codepoints are invariant across
+   all pages:
+
+      0x0A (LINE FEED, LF)
+      0x0D (CARRIAGE RETURN, CR)
+      0x20 (SPACE)
+
+   When encoding one of these three codepoints, the encoder MUST emit
+   the single octet (0x0A, 0x0D, or 0x20) directly without any State-
+   Update octets, and MUST NOT modify S.
+
+   When a decoder reads a Character-Emit octet with value 0x0A, 0x0D, or
+   0x20 that was NOT preceded by any State-Update octets for the current
+   codepoint, it MUST emit U+000A, U+000D, or U+0020 respectively,
+   ignoring S and leaving S unchanged.
+
+5.3.  Low-Bit Collision Avoidance
+
+   If a codepoint U is NOT one of the three whitespace codepoints in
+   Section 5.2, but its lower 7 bits collide with a whitespace value:
+
+      (U & 0x7F) in { 0x0A, 0x0D, 0x20 }
+
+   then the encoder MUST precede the Character-Emit octet with at least
+   one State-Update octet (MID, or HIGH+MID), even if U resides on the
+   currently active page ((U & 0x1FFF80) == S).  Because at least one
+   State-Update octet is present, the decoder knows the subsequent
+   0x0A, 0x0D, or 0x20 octet MUST be combined with S rather than treated
+   as ASCII whitespace.
+
+5.4.  Primary vs. Non-Primary Pages
+
+   To prevent isolated diacritics, punctuation, or symbols on auxiliary
+   pages from thrashing the active script page, UTFC classifies pages
+   into Primary and Non-Primary pages.
+
+   For Pages 0..31 (U+0000..U+0FFF), page status is defined by the
+   following bitmap (1 = Primary, 0 = Non-Primary):
+
+      Page  0 (U+0000..U+007F, Basic Latin)            : 1 (Primary)
+      Page  1 (U+0080..U+00FF, Latin-1 Supplement)     : 0 (Non-Primary)
+      Page  2 (U+0100..U+017F, Latin Extended-A)       : 0 (Non-Primary)
+      Page  3 (U+0180..U+01FF, Latin Extended-B)       : 0 (Non-Primary)
+      Page  4 (U+0200..U+027F, IPA / Spacing Modifiers): 0 (Non-Primary)
+      Page  5 (U+0280..U+02FF, Spacing Modifiers)      : 0 (Non-Primary)
+      Page  6 (U+0300..U+037F, Combining Diacriticals) : 0 (Non-Primary)
+      Page  7 (U+0380..U+03FF, Greek and Coptic)       : 1 (Primary)
+      Page  8 (U+0400..U+047F, Cyrillic)               : 1 (Primary)
+      Page  9 (U+0480..U+04FF, Cyrillic Supplement)    : 0 (Non-Primary)
+      Page 10 (U+0500..U+057F, Cyrillic Ext / Armenian): 1 (Primary)
+      Page 11 (U+0580..U+05FF, Armenian / Hebrew)      : 1 (Primary)
+      Page 12 (U+0600..U+067F, Arabic)                 : 1 (Primary)
+      Page 13 (U+0680..U+06FF, Arabic Supplement)      : 0 (Non-Primary)
+      Page 14 (U+0700..U+077F, Syriac / Arabic Ext)    : 1 (Primary)
+      Page 15 (U+0780..U+07FF, Thaana / N'Ko)          : 1 (Primary)
+      Page 16 (U+0800..U+087F, Samaritan / Mandaic)    : 1 (Primary)
+      Page 17 (U+0880..U+08FF, Arabic Extended-B/A)    : 0 (Non-Primary)
+      Page 18..31 (U+0900..U+0FFF, Indic / Tibetan)    : 1 (Primary)
+
+   All pages with Page >= 32 (U+1000..U+10FFFF) are classified as
+   Primary (1).
+
+   State Transition Rule:
+      When a codepoint U is decoded using one or more State-Update
+      octets, let S_prev be the State Register prior to decoding U, and
+      let S_new be the State Register updated with the received State-
+      Update octets.
+
+      - If Page(U) is Primary:     S remains S_new.
+      - If Page(U) is Non-Primary: S reverts to S_prev immediately
+                                   after U is emitted.
+
+6.  Formal Syntax (ABNF)
+
+   The UTFC wire format is defined using Augmented Backus-Naur Form
+   (ABNF) [RFC5234]:
+
+   utfc-stream       = raw-stream / compressed-stream
+
+   raw-stream        = raw-mode *OCTET
+   raw-mode          = %x00 / %x80
+
+   compressed-stream = comp-mode [ext-pre] *OCTET utfc-payload *OCTET
+   comp-mode         = %x01-7E / %x81-FE
+   ext-pre           = OCTET
+
+   utfc-payload      = *utfc-char
+   utfc-char         = single-octet / double-octet / triple-octet
+
+   single-octet      = %x00-7F
+   double-octet      = state-octet single-octet
+   triple-octet      = state-octet state-octet single-octet
+
+   state-octet       = %x80-FF
+
+7.  Security Considerations
+
+   1. Unbounded State-Update Runs:
+      A malformed or malicious stream could contain more than two
+      consecutive state-octets (%x80-FF).  Decoders MUST reject any
+      utfc-char sequence containing more than two state-octets to
+      prevent integer shift overflows and denial-of-service conditions.
+
+   2. Surrogate and Range Validation:
+      Because UTFC shifts arbitrary 7-bit groups into a 21-bit integer,
+      decoded values MAY exceed U+10FFFF or fall within the UTF-16
+      surrogate range (U+D800..U+DFFF).  Decoders MUST validate that
+      0 <= U <= 0x10FFFF and (U < 0xD800 || U > 0xDFFF) before emitting
+      target UTF-8 or UTF-16 sequences.
+
+   3. Framing Length Mismatches:
+      Header fields TOTAL_PRE and POST are derived from untrusted input
+      octets.  Decoders MUST verify that TOTAL_PRE + POST does not
+      exceed the remaining input buffer length prior to copying raw
+      prefix or suffix octets.
+
+8.  References
+
+   [RFC2119]  Bradner, S., "Key words for use in RFCs to Indicate
+              Requirement Levels", BCP 14, RFC 2119, March 1997.
+
+   [RFC5234]  Crocker, D. and P. Overell, "Augmented BNF for Syntax
+              Specifications: ABNF", STD 68, RFC 5234, January 2008.
+
+   [UNICODE]  The Unicode Consortium, "The Unicode Standard",
+              https://www.unicode.org/versions/latest/.
