@@ -213,7 +213,7 @@ static int Lade_Zeichen_utf16LE(uint8_cp *wo) {
     return w1;
 }
   
-int UtfC(uint8_cp eingabe, int anzahl, uint8_p ausgabe, size_t max_speicher) {
+int UtfC_Compress(uint8_cp eingabe, int anzahl, uint8_p ausgabe, size_t max_speicher) {
 /* 
  *  >0 Anzahl der Ergebnisbytes 
  *  <0 insufficient storage 
@@ -449,7 +449,7 @@ static int Lade_Zeichen_Compressed (uint8_cp *wo, uint8_cp limit, int *Zustand )
 } ;
         
 
-int UtfD(uint8_cp eingabe, int anzahl, uint8_p ausgabe, size_t max_speicher) {
+int UtfC_Decompress(uint8_cp eingabe, int anzahl, uint8_p ausgabe, size_t max_speicher) {
 /*
  *  Anzahl der Dekomprimierten Bytes 
  *  <0 insufficient storage 

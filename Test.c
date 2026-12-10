@@ -13,10 +13,10 @@ static void run_roundtrip(const char *name, const uint8_t *data, int len, int ex
     memset(comp, 0xAA, sizeof(comp));
     memset(decomp, 0x55, sizeof(decomp));
 
-    int comp_len = UtfC(data, len, comp, sizeof(comp));
+    int comp_len = UtfC_Compress(data, len, comp, sizeof(comp));
     assert(comp_len > 0);
 
-    int decomp_len = UtfD(comp, comp_len, decomp, sizeof(decomp));
+    int decomp_len = UtfC_Decompress(comp, comp_len, decomp, sizeof(decomp));
     assert(decomp_len == len);
     assert(memcmp(data, decomp, (size_t)len) == 0);
 
@@ -93,13 +93,13 @@ int main(void) {
     /* 10. Negativ-Tests fuer beschaedigte Netzwerkpakete in UtfD */
     uint8_t out[BUF_SIZE];
     uint8_t bad_pkt1[] = { 91, 0x01, 0x02 }; /* post=3, pre=0, aber nur 2 Bytes Nutzdaten */
-    assert(UtfD(bad_pkt1, sizeof(bad_pkt1), out, sizeof(out)) < 0);
+    assert(UtfC_Decompress(bad_pkt1, sizeof(bad_pkt1), out, sizeof(out)) < 0);
 
     uint8_t bad_pkt2[] = { 28 }; /* pre=9 erwartet Folgebyte, fehlt aber */
-    assert(UtfD(bad_pkt2, sizeof(bad_pkt2), out, sizeof(out)) < 0);
+    assert(UtfC_Decompress(bad_pkt2, sizeof(bad_pkt2), out, sizeof(out)) < 0);
 
     uint8_t bad_pkt3[] = { 1, 0x80, 0x81 }; /* Abgeschnittene Multi-Byte-Sequenz im Payload */
-    assert(UtfD(bad_pkt3, sizeof(bad_pkt3), out, sizeof(out)) < 0);
+    assert(UtfC_Decompress(bad_pkt3, sizeof(bad_pkt3), out, sizeof(out)) < 0);
 
     printf("\nAlle 10 Tests erfolgreich bestanden!\n");
     return 0;

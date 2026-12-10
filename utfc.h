@@ -31,14 +31,14 @@ typedef uint8_t* uint8_p;
 typedef const uint8_t* uint8_cp;
 #endif
 
-int UtfC(uint8_cp eingabe, int anzahl, uint8_p ausgabe, size_t max_speicher);
+int UtfC_Compress(uint8_cp eingabe, int anzahl, uint8_p ausgabe, size_t max_speicher);
 /* 
  *  >0 Anzahl der Ergebnisbytes 
  *  <0 insufficient storage 
  */
 
 
-int UtfD(uint8_cp eingabe, int anzahl, uint8_p ausgabe, size_t max_speicher);
+int UtfC_Decompress(uint8_cp eingabe, int anzahl, uint8_p ausgabe, size_t max_speicher);
 /*
  *  Anzahl der Dekomprimierten Bytes 
  *  <0 insufficient storage 

@@ -31,7 +31,7 @@
 #define COL_MODE       "\033[1;35m"
 #define COL_EXT_PRE    "\033[1;33m"
 #define COL_PRE_POST   "\033[0;37m"
-#define COL_PAGE_SHIFT "\033[0;38m"
+#define COL_PAGE_SHIFT "\033[0;31m"
 #define COL_CHAR_DATA  "\033[0;32m"
 #define COL_RAW_FALLB  "\033[0;37m"
 #define COL_ERR_BG     "\033[1;41m"
@@ -143,7 +143,7 @@ int main(int argc, char *argv[]) {
         for (int i = 0; i < orig_len; i++) fprintf(out_fp, "%02X", orig_pkt[i]);
         fprintf(out_fp, "\n");
 
-        int comp_len = UtfC(orig_pkt, orig_len, comp_pkt, sizeof(comp_pkt));
+        int comp_len = UtfC_Compress(orig_pkt, orig_len, comp_pkt, sizeof(comp_pkt));
         if (comp_len < 0) {
             fprintf(out_fp, COL_ERR_BG "UTFC_ERR:%d" COL_RESET "\n", comp_len);
             fehler_pakete++;
@@ -157,7 +157,7 @@ int main(int argc, char *argv[]) {
         print_colored_compressed(out_fp, comp_pkt, comp_len);
 
         memset(decomp_pkt, 0, sizeof(decomp_pkt));
-        int decomp_len = UtfD(comp_pkt, comp_len, decomp_pkt, sizeof(decomp_pkt));
+        int decomp_len = UtfC_Decompress(comp_pkt, comp_len, decomp_pkt, sizeof(decomp_pkt));
 
         fprintf(out_fp, "#%ld OUT(%d):", paket_nr, decomp_len);
         bool hat_fehler = (decomp_len != orig_len);
